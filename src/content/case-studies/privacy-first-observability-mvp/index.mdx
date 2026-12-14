@@ -1,0 +1,102 @@
+---
+title: "Making a compliance portal observable without sending client data to a vendor"
+summary: "I planned and built an error-monitoring MVP for a confidential compliance portal. Every event is rebuilt from an allowlist before it leaves our systems, so the team can see what fails without exposing who is being assessed."
+role: "Senior Software Engineer. I planned the MVP, set its scope and trade-offs, and wrote every pull request. A colleague handled the paid plan, the Jira integration and rules, deployment settings and the build token."
+timeline: "33 days, November 6 to December 9, 2026, alongside maintenance work"
+stack: ["Node.js", "Express", "TypeScript", "React", "MongoDB", "AWS SQS", "Sentry", "Jira", "Jest"]
+tags: ["Compliance", "Observability", "Privacy by design", "Data minimisation", "Product judgment"]
+cover: ./cover.png
+coverAlt: "Abstract typographic cover: a stream of data points passing through a filter, with the title Privacy-first observability"
+pubDatetime: 2026-12-14
+draft: false
+featured: false
+type: "case-study"
+---
+
+## Result
+
+> [!METRIC] 21 | real issues caught automatically in the first four weeks, as of December 14, 2026
+
+> [!METRIC] 58 | error events behind those issues, test events excluded
+
+> [!METRIC] 3 | runtimes reporting through one privacy filter: browser, API and queue consumers
+
+- Before this work, nobody could answer "what failed for a user yesterday." Browser crashes were thrown away, and API and queue-consumer failures went to plain console output with no alerting.
+- Monitoring went live on November 19, 2026. By December 14, it had caught 21 real issues from 58 events, not counting the test events we planted to check the pipeline. Twenty came from the browser and one from the API. Under the old setup, browser errors like these would have been discarded, so we would have heard about them only if a user reported them.
+- None of the 21 is resolved yet. Four are assigned to a developer and two were archived after triage. The MVP's job was to make failures visible and route them to the team. Working through them is the next phase, and I am not counting anything as fixed until it is resolved.
+- Errors from all three runtimes reach the error tracker only after an allowlist scrubber has rebuilt each event from approved fields. If the scrubber fails, it sends a fixed failure event with nothing from the original error. If that cannot be built either, it sends nothing.
+- Every new or regressed issue alerts the team. A scheduled AI agent reviews unresolved issues every day and files them in Jira as maintenance work, so nobody creates those tickets by hand.
+- All 21 issues have linked Jira tickets.
+- I have not measured the business outcome yet. The target is to move the team's maintenance and growth split from about 50/50 toward 65/35. That is a target, not a result.
+
+
+## The problem
+
+I work on an internal portal that assessors use to audit companies against standards such as PCI DSS and SOC 2. It is a React frontend, a Node and Express API, MongoDB and queue consumers on AWS SQS.
+
+It had no error tracking. When someone hit a failure, we mostly learned about it from them, and sometimes not at all.
+
+The usual fix is to send everything to an error tracker. That was not acceptable here. Even the fact that a named company is being assessed is confidential, and error events routinely carry URLs, request bodies, file names and user details. So the product requirement was not "add monitoring." It was "make failures visible while sending as little as possible."
+
+There was a second reason. When I planned this work, I estimated, without measuring, that roughly half of engineering time went to maintenance. I wanted AI coding agents to take on more of it, and they can only do that with good data about what is breaking. Anything an agent reads is effectively sent to a model provider. So agents could read scrubbed telemetry only.
+
+
+## Constraints
+
+- **Three runtimes.** Two repositories plus queue consumers had to behave the same way.
+- **Confidentiality.** No client-identifying data could reach the vendor. I did not trust the vendor to scrub it, so the application had to.
+- **Plan limits.** The plan we could justify had no single sign-on, no automatic Jira ticket creation and fixed 90-day retention. It also had a hard monthly volume cap with the extra-spend budget set to zero. I required two-factor sign-in instead of single sign-on.
+- **No effect on the product.** Telemetry must never change how a request or queue message is processed. Its own failures are caught and logged, never thrown.
+- **The audit trail stays untouched.** The project history is a client-facing feature, so this work deliberately does not read or scrub it.
+- **Small team.** Whatever I built had to be cheap to maintain next to normal maintenance work.
+
+## Decisions and trade-offs
+
+### Treat privacy as the product requirement
+
+I set the principle early: the app scrubs, and the vendor is a backup layer only. I did the account and privacy settings first: a signed data processing agreement, no stored IP addresses, server-side scrubbing on, access limited to developers, and the vendor's AI features off. After the plan changed from trial to paid, I re-checked all of them.
+
+### Allowlist, not deny-list
+
+The scrubber builds a new event from named fields only. Unknown fields are dropped, and the event lists the names, never the values, of what was dropped, so gaps are visible. Messages from library errors that embed input values are rebuilt from field names. The trade-off is that allowing a new field takes a code change and a deploy. I deferred a config-driven allowlist until deploys become a real problem.
+
+### Fail closed, and make the build enforce it
+
+If the scrubber throws, only a fixed failure event goes out, and a dedicated alert fires, because that means the scrubber has a bug. The scrubber's tests plant realistic sensitive values and fail the build if any come out, including through error messages, stack-frame paths and tags. The fixtures are real events captured from each SDK, not hand-built ones, so the tests check what the tracker actually receives.
+
+### Two copies of the scrubber, not a shared package
+
+A shared package would add a release process for a small team. I chose two copies with the same fixture tests and a comment in each saying a shared rule must change in both. The cost is that parity depends on discipline and tests. I accepted that.
+
+### Cut scope in writing
+
+I kept the MVP to what the "done" definition needed and moved everything else to a follow-on epic. That covered errors the API answers itself, click targets, trace headers, browser performance tracing and reporting of should-never-happen 400s. Ordinary 4xx responses stay out entirely, because most are users making a mistake and would use up the alert budget. Automatic Jira ticket creation was cut on cost grounds, because it needs the next plan tier.
+
+### Replace a paid feature with a scheduled agent
+
+Until December 9, a developer created a Jira ticket for each issue by hand. From December 9, a scheduled AI agent took that over. Every day it reviews the unresolved issues in the tracker, creates a Jira ticket for each new one and attaches the existing ticket to older ones. It reads scrubbed events only. That closes the gap the cheaper plan left without paying for the next tier. It also keeps triage out of developers' hands, which matters if the goal is to give their time back to growth work.
+
+### Accept a visibility trade-off in alerts
+
+I turned the vendor's enhanced privacy mode off so alert emails show something useful. The trade-off is that scrubbed details and source lines land in developers' mailboxes outside the tool's 90-day retention. I judged that acceptable because the content is already scrubbed.
+
+### Keep a cheap kill switch
+
+Instead of heavy governance, I wrote a runbook for triage, backup ownership, pausing the agent setup, and turning the tracker off within minutes without a deploy.
+
+### Gate the agents
+
+AI agents were told to skip tracker-labelled tickets until developers had reviewed the first real ones and confirmed they carried only a title, a link and a short stack excerpt. Once that review passed, the exclusion was lifted. The same review found a gap: events did not say which record they happened on. I added record IDs from the URL path, kept only when the key names an ID and the value is a database ID or UUID. A test lists every route parameter, so a new one must be reviewed.
+
+## What's next
+
+The MVP is deliberately partial, and I would rather say where than imply coverage I do not have:
+
+- Errors the API catches and answers itself do not reach the tracker yet. Until the follow-up ships, most real API failures stay invisible to it.
+- Some queue consumers swallow their own failures, and receive-side queue failures are not reported.
+- There is no tracing or performance data, and browser and backend errors from one call cannot yet share a trace ID.
+- The scrubber depends on parity between two copies.
+
+Two further ideas are deferred by design: a staging canary that plants marker strings and searches for them weekly, and a hardened route for browser errors.
+
+The product question I would raise next is when to trust the data. The MVP proves the pipeline is safe. The decision still to come is how far agents should act on tracker tickets without a person reading them first, and I intend to answer it with the first months of real tickets.
